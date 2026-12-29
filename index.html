@@ -1,0 +1,190 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>BillTo Check — catch the invoice addressed to the wrong company</title>
+  <meta name="description" content="BillTo Check checks Excel invoice batches against purchase orders and a confirmed buyer registry, even when companies share one VAT number.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23006856'/%3E%3Cpath d='M8 16.5l5 5 11-12' fill='none' stroke='white' stroke-width='3.2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="wrap topbar-in">
+      <div class="brand">
+        <span class="mark" aria-hidden="true">
+          <svg viewBox="0 0 32 32" width="28" height="28"><rect width="32" height="32" rx="8" fill="#006856"/><path d="M8 16.5l5 5 11-12" fill="none" stroke="#fff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+        </span>
+        <span class="brand-name">BillTo&nbsp;Check</span>
+        <span class="brand-sub">Invoice addressee agent</span>
+      </div>
+      <div class="topbar-right">
+        <a href="#how" class="toplink">How it works</a>
+        <a href="#limits" class="toplink">Limits</a>
+        <span class="badge-synth">Synthetic data only</span>
+      </div>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero">
+      <div class="eyebrow">Create AI Agents Championship · Business</div>
+      <h1>Catch the invoice addressed to the <em>wrong company</em> — even when the VAT number matches.</h1>
+      <p class="lede">BillTo Check reads an Excel invoice batch, follows every invoice to its purchase order and confirmed buyer registry record, and proposes a fix only when the evidence is unambiguous. You approve every change; the agent writes a new workbook and never touches the original.</p>
+      <div class="hero-points">
+        <span class="hp"><b>1</b> Look up the order</span>
+        <span class="hp"><b>2</b> Check the independent buyer reference</span>
+        <span class="hp"><b>3</b> Verify the confirmed Peppol address</span>
+        <span class="hp"><b>4</b> Ask a human before any change</span>
+      </div>
+    </section>
+
+    <div id="notice" class="notice" hidden role="status" aria-live="polite">
+      <span id="noticeText"></span>
+      <button type="button" class="notice-x" id="noticeClose" aria-label="Dismiss">×</button>
+    </div>
+
+    <!-- 1 · INPUT -->
+    <section class="card" id="inputCard">
+      <div class="card-head">
+        <div>
+          <div class="step">Step 1</div>
+          <h2>Workbook</h2>
+        </div>
+        <div class="toolbar">
+          <button type="button" class="btn ghost small" id="downloadSampleBtn">Download sample .xlsx</button>
+          <label class="btn ghost small file-label">Upload .xlsx
+            <input type="file" id="uploadInput" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden>
+          </label>
+          <button type="button" class="btn ghost small" id="resetSampleBtn">Reset sample</button>
+        </div>
+      </div>
+      <div class="meta-row">
+        <div class="meta-field">
+          <label for="batchDate">Batch date (registry validity is checked on this date)</label>
+          <input type="date" id="batchDate">
+        </div>
+        <div class="meta-field grow">
+          <span class="meta-label">Source</span>
+          <span id="fileInfo" class="file-info">Sample batch · editable · 3 sheets</span>
+        </div>
+      </div>
+      <div class="tabs" id="sheetTabs" role="tablist"></div>
+      <div id="tableHost" class="table-host"></div>
+      <div id="sampleHint" class="hint">
+        <strong>Try the misleading-order check:</strong> change <code>I-102</code>'s PO from <code>P-42</code> to <code>P-41</code>, then run the check. The address now “matches” order P-41, but the contract buyer is still E-2 — so the agent must stop and hold the invoice.
+      </div>
+    </section>
+
+    <!-- 2 · RUN -->
+    <section class="card runbar" id="runCard">
+      <div class="runbar-left">
+        <button type="button" class="btn primary big" id="runBtn">Run check</button>
+        <button type="button" class="btn ghost" id="cancelBtn" disabled>Cancel run</button>
+      </div>
+      <div class="runbar-right">
+        <span id="statusChip" class="status-chip idle">Waiting for input</span>
+        <span class="run-note">No installation, no login. The agent never sends anything to Peppol or the FTA.</span>
+      </div>
+    </section>
+
+    <!-- MAPPING (only for unfamiliar headers) -->
+    <section class="card" id="mappingCard" hidden>
+      <div class="card-head">
+        <div>
+          <div class="step">Schema check</div>
+          <h2>Confirm how the columns map</h2>
+        </div>
+      </div>
+      <p id="mappingNote" class="muted"></p>
+      <div id="mappingQuestions" class="questions" hidden></div>
+      <div id="mappingHost" class="mapping-grid"></div>
+      <div class="mapping-actions">
+        <button type="button" class="btn primary" id="confirmMappingBtn">Confirm mapping &amp; run</button>
+        <button type="button" class="btn ghost" id="cancelMappingBtn">Cancel</button>
+        <span id="mappingError" class="form-error" role="alert"></span>
+      </div>
+    </section>
+
+    <!-- TRACE -->
+    <section class="card" id="traceCard" hidden>
+      <div class="card-head">
+        <div>
+          <div class="step">Agent trace</div>
+          <h2>What the agent did</h2>
+        </div>
+        <span class="rules-tag" id="traceMeta">billto-rules-1.0</span>
+      </div>
+      <ol id="traceList" class="trace-list"></ol>
+    </section>
+
+    <!-- RESULTS -->
+    <section class="card" id="resultsCard" hidden>
+      <div class="card-head">
+        <div>
+          <div class="step">Step 2 · Human review</div>
+          <h2>Decisions</h2>
+        </div>
+        <div id="runTag" class="rules-tag"></div>
+      </div>
+      <div id="summaryStrip" class="summary-strip"></div>
+      <div id="resultsList" class="results-list"></div>
+    </section>
+
+    <!-- EXPORT -->
+    <section class="card" id="exportCard" hidden>
+      <div class="card-head">
+        <div>
+          <div class="step">Step 3 · Output</div>
+          <h2>Reviewed workbook</h2>
+        </div>
+      </div>
+      <p class="muted" id="exportIntro">The agent builds a brand-new workbook (<code>Reviewed</code>, <code>Hold</code>, <code>Audit</code>, <code>Summary</code>) in memory, re-opens it to verify every row, then offers it for download.</p>
+      <div class="export-row">
+        <button type="button" class="btn primary" id="exportBtn" disabled>Create reviewed workbook</button>
+        <div id="exportMsg" class="export-msg" role="status" aria-live="polite"></div>
+      </div>
+      <div id="exportDetails" class="export-details" hidden></div>
+    </section>
+
+    <!-- ABOUT -->
+    <section class="two-col" id="how">
+      <div class="card">
+        <div class="step">For judges</div>
+        <h2>How the agent works</h2>
+        <ol class="how-list">
+          <li><b>Goal.</b> Check every invoice in the batch: is the Peppol address the confirmed address of the company that must be billed?</li>
+          <li><b>Schema step.</b> The agent matches unknown column headers to its fields. For unfamiliar headers it asks a language model to <em>propose</em> a mapping using headers only (no cell values), then a human confirms or corrects it. If the model is unavailable, the agent falls back to manual mapping.</li>
+          <li><b>Tools.</b> Deterministic lookup tools follow <code>Invoice → PO → Order (bill-to) → registry record → confirmed Peppol address</code>. The VAT TRN is never used to guess a buyer; ship-to is never used as bill-to; an order number is never trusted over the independent contract reference.</li>
+          <li><b>Decision.</b> <span class="tag-mini good">Match</span> keep · <span class="tag-mini warn">Replace / Fill</span> propose a change with evidence · <span class="tag-mini danger">Hold</span> stop and ask a human when anything is missing, duplicated, expired, conflicting or unknown.</li>
+          <li><b>Human approval.</b> Every proposed change is approved or rejected explicitly, and the approval is tied to a hash of the data, mapping and batch date. Edit anything and the approval is voided until the agent re-runs.</li>
+          <li><b>Safe write.</b> The source workbook is parsed in memory and never re-saved. The output is a separate workbook built with identifiers as text, then re-read to verify counts, allowed values and the absence of formulas.</li>
+        </ol>
+      </div>
+      <div class="card" id="limits">
+        <div class="step">Scope</div>
+        <h2>Limits you can rely on</h2>
+        <ul class="limits-list">
+          <li><b>One use case.</b> A UAE supplier, a normal domestic B2B sale, one invoice header per invoice, one order per invoice, a buyer with a confirmed Peppol address.</li>
+          <li><b>Not tax advice.</b> The agent does not determine tax status, does not confirm network registration, does not build official XML and never transmits an invoice.</li>
+          <li><b>Out of scope by design.</b> Intra-group supplies, branches without separate legal status, exports, special addresses, credit notes and unknown transaction types go to a human.</li>
+          <li><b>What “confirmed” means.</b> In this public demo the buyer registry is part of the synthetic workbook. In a live pilot the registry would come from a separately controlled source; a row typed into the same uploaded file is not proof.</li>
+          <li><b>File limits.</b> Only <code>.xlsx</code> up to 5 MB with sheets named <code>Invoices</code>, <code>Orders</code>, <code>Buyers</code>. Macros, external links, formulas and encrypted files are rejected before any check.</li>
+          <li><b>Demo data.</b> All names, VAT numbers, TINs, addresses and emails are fictional. No real company data is processed or stored. The app keeps everything in this browser tab and stores nothing on a server.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <footer class="footer">
+    <div class="wrap footer-in">
+      <span>BillTo Check · working prototype for Create AI Agents Championship · Business category</span>
+      <span>Rules <code>billto-rules-1.0</code> · No invoice is sent anywhere.</span>
+    </div>
+  </footer>
+
+  <script src="vendor/xlsx.full.min.js"></script>
+  <script src="engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
