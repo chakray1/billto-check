@@ -10,7 +10,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500&family=Newsreader:ital,opsz,wght@0,6..72,400;0,6..72,500;1,6..72,400;1,6..72,500&family=Space+Grotesk:wght@400;500;600;700&display=swap" rel="stylesheet">
-  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="styles.css?v=1.1">
 </head>
 <body>
   <header class="topbar">
@@ -42,8 +42,8 @@
           <a class="btn ghost big" href="#how">How it works</a>
         </div>
         <div class="hero-trust">
-          <span><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><b>26 of 26</b> acceptance checks</span>
-          <span><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><b>Zero</b> false approvals</span>
+          <span><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><b>3</b> linked sheets</span>
+          <span><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><b>Human</b> approval required</span>
           <span><svg width="14" height="14" viewBox="0 0 16 16" aria-hidden="true"><path d="M3 8.5l3.2 3L13 4.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg><b>No install,</b> no login</span>
         </div>
       </div>
@@ -124,6 +124,12 @@
       </div>
     </section>
 
+    <section class="challenge" aria-label="Agent challenge">
+      <div><strong>Two columns called Customer. Which one pays?</strong>
+        <p id="challengeHint">Load a synthetic batch to see how the agent handles conflicting evidence. This replaces the current input and clears approvals.</p></div>
+      <button type="button" class="btn ghost small" id="challengeBtn">Try agent challenge</button>
+      <label><input id="allowModel" type="checkbox"> If fields remain unresolved on the next check, allow sending all three sheet names and all column headers to text.pollinations.ai. No data rows. Use synthetic data.</label>
+    </section>
     <!-- 2 · RUN -->
     <section class="runbar" id="runCard">
       <div class="runbar-left">
@@ -161,7 +167,7 @@
           <div class="step">Agent trace</div>
           <h2>What the agent did</h2>
         </div>
-        <span class="rules-tag" id="traceMeta">billto-rules-1.0</span>
+        <span class="rules-tag" id="traceMeta">billto-rules-1.1</span>
       </div>
       <ol id="traceList" class="trace-list"></ol>
     </section>
@@ -177,6 +183,7 @@
       </div>
       <div id="summaryStrip" class="summary-strip"></div>
       <div id="resultsList" class="results-list"></div>
+      <button type="button" class="btn ghost small" hidden id="checklistBtn">Download evidence checklist for agent holds (.txt)</button>
     </section>
 
     <!-- EXPORT -->
@@ -210,7 +217,7 @@
         <h2>Six steps, one decision per invoice</h2>
         <ol class="how-list">
           <li><b>Goal.</b> Check every invoice in the batch: is the Peppol address the confirmed address of the company that must be billed?</li>
-          <li><b>Schema.</b> The agent matches column headers to its fields. For unfamiliar headers a language model proposes a mapping from headers only (no cell values), and a human confirms or corrects it. If the model is unavailable, manual mapping is used.</li>
+          <li><b>Schema.</b> The agent matches column headers to its fields. A local similarity model proposes unfamiliar invoice fields. The agent checks ambiguous references against orders and asks a human to confirm the mapping. Optional language model suggestions require opt-in.</li>
           <li><b>Tools.</b> Deterministic lookup tools follow <code>Invoice → PO → Order (bill-to) → registry record → confirmed Peppol address</code>. The VAT TRN is never used to guess a buyer, ship-to is never used as bill-to, and an order number is never trusted over the independent contract reference.</li>
           <li><b>Decision.</b> <span class="tag-mini good">Match</span> keep · <span class="tag-mini warn">Replace or Fill</span> propose a change with evidence · <span class="tag-mini danger">Hold</span> stop and ask a human when anything is missing, duplicated, expired, conflicting or unknown.</li>
           <li><b>Human approval.</b> Every proposed change is approved or rejected explicitly, and the approval is tied to a hash of the data, mapping and batch date. Edit anything and the approval is voided until the agent runs again.</li>
@@ -220,8 +227,8 @@
 
       <div class="b-tile b-half flat">
         <span class="mini-tag">Tools and models</span>
-        <h3>Rules engine plus one optional model call</h3>
-        <p>Verification runs on a deterministic JavaScript rules engine, version <code>billto-rules-1.0</code>. An OpenAI-compatible text endpoint is called only when headers are unfamiliar, and it receives sheet names and header strings only. SheetJS reads and writes <code>.xlsx</code> in the browser. There is no server database.</p>
+        <h3>Local matching and evidence checks</h3>
+        <p>Verification runs on a deterministic JavaScript rules engine, version <code>billto-rules-1.1</code>. An optional text endpoint can help with unresolved fields after consent, and it receives sheet names and header strings only. SheetJS reads and writes <code>.xlsx</code> in the browser. There is no server database.</p>
       </div>
 
       <div class="b-tile b-half jade">
@@ -253,12 +260,13 @@
   <footer class="footer">
     <div class="wrap footer-in">
       <span>BillTo Check · working prototype for Create AI Agents Championship · Business category</span>
-      <span>Rules <code>billto-rules-1.0</code> · No invoice is sent anywhere.</span>
+      <span>Rules <code>billto-rules-1.1</code> · No invoice is transmitted to Peppol.</span>
     </div>
   </footer>
 
   <script src="vendor/xlsx.full.min.js"></script>
-  <script src="engine.js"></script>
-  <script src="app.js"></script>
+  <script src="engine.js?v=1.1"></script>
+  <script src="agent.js?v=1.1"></script>
+  <script src="app.js?v=1.1"></script>
 </body>
 </html>

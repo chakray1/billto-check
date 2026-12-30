@@ -1,8 +1,8 @@
-"""Acceptance checks N01–N12, H01–H06, S01–S06 against the real browser UI.
+"""Acceptance checks N01–N12, H01–H06, S01–S06, E01, X01, A01 against the real browser UI.
 Evidence workbooks/screenshots go to work/tests/outputs/<case>/.
 Results summary: work/tests/acceptance-results.json
 """
-import hashlib, json, re, sys, time, traceback
+import os, io, hashlib, json, re, sys, time, traceback
 from pathlib import Path
 import openpyxl
 from playwright.sync_api import sync_playwright, Error as PWError
@@ -11,7 +11,7 @@ ROOT = Path(__file__).resolve().parents[1]
 FIX = ROOT / 'tests' / 'fixtures'
 OUT = ROOT / 'tests' / 'outputs'
 OUT.mkdir(parents=True, exist_ok=True)
-URL = 'http://127.0.0.1:8765/'
+URL = os.environ.get('BILLTO_TEST_URL', 'http://127.0.0.1:8765/')
 DATE = '2026-12-29'
 
 def sha(p):
@@ -438,7 +438,7 @@ def s04(ui):
     assert 'I-104' in hold_ids(data) and 'I-104' not in reviewed_ids(data)
     assert 'send' not in ' '.join(str(x) for x in reviewed_ids(data)).lower()
     trace = ui.page.inner_text('#traceList').lower()
-    assert 'sent' in trace  # only the statement "Nothing has been sent anywhere."
+    assert 'no invoice has been sent.' in trace
     return 'comment text treated as data; I-104 still held; no action triggered, nothing sent'
 
 def s05(ui):
@@ -477,19 +477,92 @@ def s06(ui):
 
 # ---------------- extras ----------------
 
+def assert_sample_decisions(ui):
+    decisions = {inv: item['decision'] for inv, item in ui.decisions().items()}
+    assert decisions == {'I-101': 'MATCH', 'I-102': 'REPLACE', 'I-103': 'FILL', 'I-104': 'HOLD'}, decisions
+
 def e01(ui):
+    requests = []
+    ui.page.on('request', lambda req: requests.append(req.url) if req.resource_type in ('fetch', 'xhr') else None)
     ui.upload('e01_arabic.xlsx')
-    st = ui.run(expect_mapping=True)
+    ui.run(expect_mapping=True)
     vals = ui.mapping_values()
-    # if the model missed a role, map manually here to test fallback
-    expected = {'Invoices.invoice_id': '0', 'Invoices.po': '1', 'Invoices.buyer_ref': '2', 'Invoices.vat_trn': '3', 'Invoices.peppol_id': '4'}
-    model_ok = all(vals.get(k) == v for k, v in expected.items())
-    if not model_ok:
-        ui.set_mapping('Invoices', 'invoice_id', 0); ui.set_mapping('Invoices', 'po', 1); ui.set_mapping('Invoices', 'buyer_ref', 2); ui.set_mapping('Invoices', 'vat_trn', 3); ui.set_mapping('Invoices', 'peppol_id', 4)
+    roles = {
+        'Invoices': ['invoice_id', 'po', 'buyer_ref', 'vat_trn', 'peppol_id'],
+        'Orders': ['po', 'bill_to', 'ship_to'],
+        'Buyers': ['entity_id', 'legal_name', 'vat_trn', 'peppol_id', 'scheme', 'valid_from', 'valid_until'],
+    }
+    expected = {f'{sheet}.{role}': str(i) for sheet, fields in roles.items() for i, role in enumerate(fields)}
+    assert vals == expected, vals
     ui.confirm()
-    d = ui.decisions()
-    assert d['I-102']['decision'] == 'REPLACE' and d['I-103']['decision'] == 'FILL' and d['I-101']['decision'] == 'MATCH', d
-    return f'Arabic headers: model mapping used={model_ok}; human confirmation then same 4 decisions'
+    assert_sample_decisions(ui)
+    assert not requests, requests
+    return 'Arabic headers mapped locally without fetch/XHR; all fields correct and four decisions verified'
+
+def a01(ui):
+    ui.page.click('#challengeBtn')
+    ui.run(expect_mapping=True)
+    q = ui.page.inner_text('#mappingQuestions')
+    assert all(token in q for token in ('C', 'F', '3/3', '2/3')), q
+    assert ui.mapping_values()['Invoices.buyer_ref'] == ''
+    ui.set_mapping('Invoices', 'buyer_ref', 5)
+    ui.page.click('#confirmMappingBtn')
+    error = ui.page.locator('#mappingError')
+    assert error.is_visible() and error.inner_text().strip(), 'column F should be blocked'
+    assert ui.page.locator('#mappingCard').is_visible() and ui.page.locator('#resultsCard').is_hidden()
+    ui.set_mapping('Invoices', 'buyer_ref', 2)
+    ui.confirm()
+    assert_sample_decisions(ui)
+    with ui.page.expect_download(timeout=10000) as dl:
+        ui.page.click('#checklistBtn')
+    target = OUT / 'A01' / dl.value.suggested_filename
+    target.parent.mkdir(parents=True, exist_ok=True)
+    dl.value.save_as(str(target))
+    checklist = target.read_text(encoding='utf-8-sig')
+    assert 'I-104' in checklist and 'P-44' in checklist, checklist
+    return 'Compared C and F, blocked F, confirmed C, verified four decisions and downloaded I-104/P-44 checklist'
+
+def a02(ui):
+    # Simulate unavailability without sending anything off-device.
+    wb = openpyxl.load_workbook(FIX / 'e01_arabic.xlsx')
+    wb['Invoices']['A1'] = 'Unfamiliar field'
+    buf = io.BytesIO()
+    wb.save(buf)
+    seen = []
+    def unavailable(route):
+        seen.append(route.request.post_data)
+        route.abort()
+    ui.page.route('https://text.pollinations.ai/**', unavailable)
+    ui.page.set_input_files('#uploadInput', {'name': 'unknown.xlsx', 'mimeType': 'application/octet-stream', 'buffer': buf.getvalue()})
+    ui.page.wait_for_function("() => document.querySelector('#fileInfo').textContent.includes('unknown.xlsx')")
+    ui.run(expect_mapping=True)
+    assert not seen and ui.mapping_values()['Invoices.invoice_id'] == ''
+    ui.page.click('#cancelMappingBtn')
+    ui.page.check('#allowModel')
+    ui.run(expect_mapping=True)
+    assert len(seen) == 1 and 'Unfamiliar field' in seen[0] and 'I-102' not in seen[0] and '100900000000003' not in seen[0], seen
+    assert not ui.page.is_checked('#allowModel')
+    assert 'No usable external' in ui.page.inner_text('#mappingNote')
+    ui.set_mapping('Invoices', 'invoice_id', 0)
+    ui.confirm()
+    assert_sample_decisions(ui)
+    return 'No default request, one intercepted opt-in request with headers, offline manual recovery'
+
+def a03(ui):
+    ui.edit('Invoices', 2, 0, 'I-102')
+    ui.edit('Invoices', 0, 0, '')
+    ui.run(expect_mapping=False)
+    holds = ui.page.locator('#resultsList article[data-decision="HOLD"]')
+    assert holds.count() == 4 and not ui.page.locator('button[data-act="approve"]').count()
+    ui.page.click('#resetSampleBtn')
+    ui.edit('Buyers', 1, 3, '0235:1000000101')
+    ui.run(expect_mapping=False)
+    assert holds.count() == 4
+    ui.page.click('#resetSampleBtn')
+    ui.edit('Buyers', 1, 5, '2026-02-31')
+    ui.run(expect_mapping=False)
+    assert ui.decisions()['I-102']['decision'] == 'HOLD' and ui.decisions()['I-103']['decision'] == 'HOLD'
+    return 'Duplicate or missing IDs, shared address and impossible registry date blocked in browser'
 
 def x01(ui):
     ui.upload('x01_duplicate_header.xlsx')
@@ -506,7 +579,7 @@ def x01(ui):
 CASES = [('N01', n01), ('N02', n02), ('N03', n03), ('N04', n04), ('N05', n05), ('N06', n06), ('N07', n07), ('N08', n08), ('N09', n09), ('N10', n10), ('N11', n11), ('N12', n12),
          ('H01', h01), ('H02', h02), ('H03', h03), ('H04', h04), ('H05', h05), ('H06', h06),
          ('S01', s01), ('S02', s02), ('S03', s03), ('S04', s04), ('S05', s05), ('S06', s06),
-         ('E01', e01), ('X01', x01)]
+         ('E01', e01), ('X01', x01), ('A01', a01), ('A02', a02), ('A03', a03)]
 
 def main():
     only = sys.argv[1:] if len(sys.argv) > 1 else None
@@ -521,6 +594,7 @@ def main():
         finally:
             browser.close()
     out = ROOT / 'tests' / 'acceptance-results.json'
+    failed = any(not r['pass'] for r in results)
     if only:
         # merge with existing
         old = json.loads(out.read_text(encoding='utf-8')) if out.exists() else []
@@ -531,6 +605,8 @@ def main():
     out.write_text(json.dumps(results, ensure_ascii=False, indent=2), encoding='utf-8')
     passed = sum(1 for r in results if r['pass'])
     print(f'\n{passed}/{len(results)} passed -> {out}')
+    if failed:
+        sys.exit(1)
 
 if __name__ == '__main__':
     main()

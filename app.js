@@ -5,6 +5,15 @@
   'use strict';
 
   var E = window.BillToEngine;
+  var agent = window.BillToAgent;
+  var generation = 0, request = null;
+  function invalidate() {
+    generation++;
+    if (request) request.abort();
+    request = null;
+    state.running = false;
+    state.pendingMapping = null;
+  }
   var XLSX = window.XLSX;
 
   function $(sel) { return document.querySelector(sel); }
@@ -34,7 +43,7 @@
     mappingSource: '',
     runSeq: 0,
     run: null,
-    approvals: {},
+    approvals: Object.create(null),
     trace: [],
     running: false
   };
@@ -66,6 +75,9 @@
   /* ---------------- workbook rendering ---------------- */
 
   function renderMeta() {
+    $('#challengeHint').textContent = state.challenge
+      ? 'Challenge loaded. Source guide: C comes from the signed contract. F is the delivery recipient. Run check, then confirm the contract column.'
+      : 'Load a synthetic batch to see how the agent handles conflicting evidence. This replaces the current input and clears approvals.';
     var info = $('#fileInfo');
     if (state.mode === 'sample') {
       info.textContent = 'Sample batch · editable · 3 sheets';
@@ -130,9 +142,15 @@
   /* ---------------- state transitions ---------------- */
 
   function markStale() {
+    if (state.running || state.pendingMapping) {
+      clearRun();
+      renderMapping();
+      renderRunPanels();
+      showNotice('Inputs changed. Run again to reassess the columns.', 'warn');
+    }
     if (!state.run || state.run.stale) return;
     state.run.stale = true;
-    state.approvals = {};
+    state.approvals = Object.create(null);
     setTrace('warn', 'Data changed after the last check. <b>Previous approvals are void</b> — run the check again before exporting.');
     showNotice('Data changed since the last run. Previous approvals were cleared and export is blocked until you run the check again.', 'warn');
     renderRunPanels();
@@ -154,6 +172,10 @@
   }
 
   function resetAll() {
+    invalidate();
+    state.batchDate = '2026-12-29';
+    state.challenge = false;
+    $('#allowModel').checked = false;
     state.mode = 'sample';
     state.tables = E.sampleTables();
     state.fileName = null;
@@ -162,15 +184,16 @@
     state.mapping = null;
     state.mappingSource = '';
     state.run = null;
-    state.approvals = {};
+    state.approvals = Object.create(null);
     state.trace = [];
     clearNotice();
     renderAll();
   }
 
   function clearRun() {
+    invalidate();
     state.run = null;
-    state.approvals = {};
+    state.approvals = Object.create(null);
     state.pendingMapping = null;
     state.trace = [];
   }
@@ -178,7 +201,7 @@
   /* ---------------- schema mapping ---------------- */
 
   async function callLlmMapping(tables) {
-    var ctrl = new AbortController();
+    var ctrl = request = new AbortController();
     var timer = setTimeout(function () { ctrl.abort(); }, 15000);
     try {
       var payload = {
@@ -220,8 +243,8 @@
         E.REQUIRED_ROLES[s].forEach(function (r) {
           var v = parsed && parsed[s] ? parsed[s][r] : undefined;
           if (typeof v !== 'string') return;
-          var letters = v.trim().toUpperCase().replace(/[^A-Z]/g, '');
-          if (!letters) return;
+          var letters = v.trim().toUpperCase();
+          if (!/^[A-Z]{1,3}$/.test(letters)) return;
           var idx = 0;
           for (var k = 0; k < letters.length; k++) idx = idx * 26 + (letters.charCodeAt(k) - 64);
           idx -= 1;
@@ -231,8 +254,6 @@
       var model = (data.model || 'openai').split('/').pop();
       return { mapping: mapping, model: model };
     } catch (err) {
-      var why = (err && err.name === 'AbortError') ? 'timeout' : (err && err.message ? err.message : 'error');
-      setTrace('warn', 'Model mapping unavailable (' + esc(why) + '). The agent will not guess: a human must map the fields manually.');
       return null;
     } finally {
       clearTimeout(timer);
@@ -246,15 +267,17 @@
     $('#mappingError').textContent = '';
     state.pendingMapping = null;
 
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(state.batchDate)) {
+    if (!E.isValidDay(state.batchDate)) {
       showNotice('Choose a valid batch date before running the check.', 'error');
       return;
     }
 
+    clearRun();
+    var ticket = generation;
+    var allow = $('#allowModel').checked;
+    $('#allowModel').checked = false;
     state.running = true;
-    state.trace = [];
-    renderRunBar();
-    renderTrace();
+    renderRunPanels();
 
     try {
       var analysis = E.analyzeSchema(state.tables);
@@ -286,35 +309,52 @@
         questions.push(a.sheet + ': several columns match "' + E.ROLE_LABELS[a.role] + '" (' + a.columns.join(', ') + '). Choose the right one.');
       });
 
-      if (analysis.status === 'needs_ai') {
-        setTrace('info', 'Headers are unfamiliar. Asking the model to propose a column mapping using sheet names and headers only (no cell values).');
-        renderTrace();
-        renderRunBar();
-        var ai = await callLlmMapping(state.tables);
-        if (ai) {
-          SHEETS.forEach(function (s) {
-            E.REQUIRED_ROLES[s].forEach(function (r) {
-              if (ai.mapping[s] && typeof ai.mapping[s][r] === 'number') mapping[s][r] = ai.mapping[s][r];
-            });
-          });
-          sourceLabel = 'human-confirmed mapping (model proposal: ' + ai.model + ')';
-          note = 'The model read only the sheet names and column headers and proposed the mapping below. Nothing has been verified yet. Confirm or correct the fields, then run.';
-          setTrace('ok', 'Model (' + esc(ai.model) + ') proposed a mapping from headers only. Waiting for a human to confirm it.');
-        } else {
-          note = 'The model could not be reached, so no automatic mapping was applied. Choose the column for each field, then run.';
-          sourceLabel = 'human-confirmed mapping (manual)';
+      var suggestions = agent.propose(state.tables, mapping, analysis);
+      note = suggestions.length ? 'Local similarity suggestions: ' + suggestions.join(', ') + '. ' : 'Local header matching complete. ';
+      var missing = [];
+      SHEETS.forEach(function (sheet) {
+        E.REQUIRED_ROLES[sheet].forEach(function (role) {
+          if (mapping[sheet][role] == null) missing.push([sheet, role]);
+        });
+      });
+      if (mapping.Invoices.buyer_ref == null) {
+        var candidates = state.tables.Invoices.headers.map(function (_, i) { return i; })
+          .filter(function (i) { return !Object.values(mapping.Invoices).includes(i); });
+        if (candidates.length > 1) {
+          questions.push(agent.inspect(state.tables, mapping, candidates));
+          questions.push('Which column comes from the independent contract?');
         }
-        if (questions.length) note += ' The agent also asks one clarification before mapping the ambiguous columns.';
-      } else {
-        note = 'These headers differ from the standard template. The agent matched them by name; confirm or correct the mapping, then run.';
-        var extras = Object.keys(analysis.extras).map(function (s) { return s + ': ' + analysis.extras[s].join(', '); }).join('; ');
-        if (extras) note += ' Unmapped extra columns will be ignored: ' + extras + '.';
-        setTrace('info', 'Headers differ from the standard template. Waiting for a human to confirm the proposed column mapping.');
       }
-
+      if (missing.length && allow && !analysis.duplicates.length && !analysis.ambiguities.length && !questions.length) {
+        var ai = await callLlmMapping(state.tables);
+        if (ticket !== generation) return;
+        request = null;
+        var added = 0;
+        if (ai) missing.forEach(function (pair) {
+          var sheet = pair[0], role = pair[1], idx = ai.mapping[sheet][role];
+          if (idx != null && !Object.values(mapping[sheet]).includes(idx)) {
+            mapping[sheet][role] = idx;
+            added++;
+          }
+        });
+        note += added ? 'External model suggestions: ' + added + '. ' : 'No usable external suggestion. ';
+        sourceLabel = 'human-confirmed local mapping with external assistance requested';
+      }
+      note += 'Confirm or correct the fields before verification.';
+      SHEETS.forEach(function (sheet) {
+        var assigned = Object.values(mapping[sheet]);
+        var extra = state.tables[sheet].headers.filter(function (header, i) { return header && !assigned.includes(i); });
+        if (extra.length && !E.REQUIRED_ROLES[sheet].some(function (r) { return mapping[sheet][r] == null; })) {
+          note += ' Unused columns in ' + sheet + ': ' + extra.join(', ') + '.';
+        }
+      });
+      setTrace('info', esc(note));
       state.pendingMapping = { mapping: mapping, note: note, questions: questions, sourceLabel: sourceLabel };
       state.running = false;
       renderAll();
+      var unresolved = Array.from(document.querySelectorAll('#mappingHost select')).find(function (sel) { return !sel.value; });
+      if (unresolved) unresolved.focus({preventScroll: true});
+      $('#mappingCard').scrollIntoView({block: 'start'});
     } catch (err) {
       state.running = false;
       setTrace('bad', 'Unexpected error: ' + esc(err && err.message ? err.message : err));
@@ -373,6 +413,10 @@
       return;
     }
     $('#mappingError').textContent = '';
+    if (state.challenge && mapping.Invoices.buyer_ref !== 2) {
+      $('#mappingError').textContent = 'The sample source guide identifies C as the contract reference. F is for delivery.';
+      return;
+    }
     state.mapping = mapping;
     state.mappingSource = pm.sourceLabel;
     startVerification();
@@ -412,7 +456,7 @@
     if (!chk.ok) { showNotice(chk.error, 'error'); return; }
 
     state.runSeq += 1;
-    state.approvals = {};
+    state.approvals = Object.create(null);
     var mapping = clone(state.mapping);
     var hash = E.dataHash(state.tables, mapping, state.batchDate);
     var results = E.verify(state.tables, mapping, state.batchDate);
@@ -420,6 +464,11 @@
     state.trace = [];
     setTrace('info', '<b>Goal received:</b> verify the bill-to Peppol address of every invoice in this batch (batch date ' + code(state.batchDate) + ').');
     setTrace('info', '<b>Schema.</b> Mapping source: ' + esc(state.mappingSource) + '.');
+    if (state.pendingMapping) {
+      setTrace('info', esc(state.pendingMapping.note));
+      setTrace('tool', 'Confirmed contract column ' + E.colLetter(mapping.Invoices.buyer_ref) + '. ' +
+        esc(agent.inspect(state.tables, mapping, [mapping.Invoices.buyer_ref])));
+    }
     setTrace('tool', '<b>Read sheets:</b> Invoices (' + state.tables.Invoices.rows.length + ' rows), Orders (' + state.tables.Orders.rows.length + ' rows), Buyers (' + state.tables.Buyers.rows.length + ' rows). Source opened read-only.');
 
     results.forEach(function (r) {
@@ -435,7 +484,7 @@
     });
 
     var c = { changes: results.filter(function (r) { return r.decision === 'REPLACE' || r.decision === 'FILL'; }).length, match: results.filter(function (r) { return r.decision === 'MATCH'; }).length, hold: results.filter(function (r) { return r.decision === 'HOLD'; }).length };
-    setTrace('info', '<b>Summary:</b> ' + results.length + ' invoices · ' + c.changes + ' change proposal(s) · ' + c.match + ' keep · ' + c.hold + ' held. Export puts undecided proposals on Hold. Nothing has been sent anywhere.');
+    setTrace('info', '<b>Summary:</b> ' + results.length + ' invoices · ' + c.changes + ' change proposal(s) · ' + c.match + ' keep · ' + c.hold + ' held. Export puts undecided proposals on Hold. No invoice has been sent.');
 
     state.run = {
       id: 'RUN-' + pad3(state.runSeq),
@@ -519,6 +568,7 @@
     if (c.changes) chips += '<div class="sum-chip"><span class="n">' + c.approved + ' of ' + c.changes + '</span><span class="l">Changes approved</span></div>';
     $('#summaryStrip').innerHTML = chips;
     var list = $('#resultsList');
+    $('#checklistBtn').hidden = !c.hold || run.stale;
     list.className = 'results-list' + (run.stale ? ' stale' : '');
     list.innerHTML = run.results.map(function (r) { return renderDecision(r, run); }).join('');
   }
@@ -574,8 +624,8 @@
     }
   }
 
-  function downloadBytes(bytes, name) {
-    var blob = new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+  function downloadBytes(bytes, name, mime) {
+    var blob = new Blob([bytes], { type: mime || 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
     var url = URL.createObjectURL(blob);
     var a = document.createElement('a');
     a.href = url;
@@ -670,9 +720,10 @@
   }
 
   function onCancel() {
+    if (state.running) { clearRun(); renderAll(); return; }
     if (!state.run || state.run.export) return;
     state.run = null;
-    state.approvals = {};
+    state.approvals = Object.create(null);
     state.pendingMapping = null;
     setTrace('warn', '<b>Run cancelled by user.</b> No reviewed workbook was created; the source data is unchanged.');
     showNotice('Run cancelled — no workbook was created and the original data was not changed.', 'warn');
@@ -692,6 +743,7 @@
 
   function rejectUpload(msg) {
     clearRun();
+    state.challenge = false;
     state.mode = 'sample';
     state.tables = E.sampleTables();
     state.fileName = null;
@@ -702,6 +754,10 @@
 
   async function handleFile(file) {
     if (!file) return;
+    clearRun();
+    var ticket = generation;
+    $('#allowModel').checked = false;
+    renderAll();
     var name = file.name || 'file';
     var ext = name.split('.').pop().toLowerCase();
     if (ext !== 'xlsx') {
@@ -713,7 +769,8 @@
       return;
     }
     var buf;
-    try { buf = await file.arrayBuffer(); } catch (e) { rejectUpload('Input rejected: the file could not be read.'); return; }
+    try { buf = await file.arrayBuffer(); } catch (e) { if (ticket !== generation) return; rejectUpload('Input rejected: the file could not be read.'); return; }
+    if (ticket !== generation) return;
     var bytes = new Uint8Array(buf);
     var raw = latin1(bytes);
     if (raw.indexOf('vbaProject') !== -1) {
@@ -750,6 +807,16 @@
       rejectUpload('Input rejected: sheet(s) not found: ' + missing.join(', ') + '. The demo expects sheets named Invoices, Orders and Buyers.');
       return;
     }
+    var shifted = SHEETS.find(function (s) {
+      var ref = wb.Sheets[s]['!ref'];
+      if (!ref) return true;
+      var start = XLSX.utils.decode_range(ref).s;
+      return start.r !== 0 || start.c !== 0 || !String(wb.Sheets[s].A1?.v ?? '').trim();
+    });
+    if (shifted) {
+      rejectUpload('Input rejected: start the header row at A1 on ' + shifted + ' so evidence links point to the correct cells.');
+      return;
+    }
     var tables = {};
     SHEETS.forEach(function (s) {
       var aoa = XLSX.utils.sheet_to_json(wb.Sheets[s], { header: 1, raw: false, defval: '', blankrows: true });
@@ -763,6 +830,7 @@
     });
 
     clearRun();
+    state.challenge = false;
     state.mode = 'file';
     state.fileName = name;
     state.tables = tables;
@@ -791,7 +859,7 @@
 
   function renderRunBar() {
     $('#runBtn').disabled = state.running;
-    $('#cancelBtn').disabled = !state.run || !!state.run.export || state.running;
+    $('#cancelBtn').disabled = !state.running && (!state.run || !!state.run.export);
     var chip = $('#statusChip');
     var cls = 'idle', txt = 'Waiting for input';
     if (state.running) { cls = 'busy'; txt = 'Agent is working…'; }
@@ -840,6 +908,16 @@
     $('#runBtn').addEventListener('click', onRun);
     $('#cancelBtn').addEventListener('click', onCancel);
     $('#exportBtn').addEventListener('click', onExport);
+    $('#challengeBtn').addEventListener('click', function () {
+      resetAll();
+      state.challenge = true;
+      state.tables = agent.challenge();
+      renderAll();
+      $('#runBtn').focus();
+    });
+    $('#checklistBtn').addEventListener('click', function () {
+      if (state.run && !state.run.stale) downloadBytes(agent.checklist(state.run), 'Evidence-' + state.run.id + '.txt', 'text/plain;charset=utf-8');
+    });
     $('#resetSampleBtn').addEventListener('click', resetAll);
     $('#downloadSampleBtn').addEventListener('click', onDownloadSample);
     $('#confirmMappingBtn').addEventListener('click', onConfirmMapping);

@@ -5,7 +5,7 @@
 (function (global) {
   'use strict';
 
-  const RULES_VERSION = 'billto-rules-1.0';
+  const RULES_VERSION = 'billto-rules-1.1';
   const SCHEME = '0235';
   const SCHEME_RE = /^0235:\d{10}$/;
 
@@ -139,7 +139,7 @@
       result.mapping[sheet] = {};
 
       // Duplicate normalized header names are ambiguous by definition.
-      const seen = {};
+      const seen = Object.create(null);
       headers.forEach(function (h, idx) {
         const n = norm(h);
         if (!n) return;
@@ -219,23 +219,32 @@
 
   /* ---------- Verification ---------- */
 
-  function parseDay(s) {
-    const m = /^(\d{4})-(\d{2})-(\d{2})/.exec(String(s || '').trim());
-    if (!m) return null;
-    const d = new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]));
-    return isNaN(d.getTime()) ? null : d.getTime();
+  function isValidDay(s) {
+    if (typeof s !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(s) || s.startsWith('0000')) return false;
+    const d = new Date(s + 'T00:00:00Z');
+    return Number.isFinite(d.getTime()) && d.toISOString().slice(0, 10) === s;
+  }
+
+  function validPeriod(row) {
+    return (!row.valid_from || isValidDay(row.valid_from)) &&
+      (!row.valid_until || isValidDay(row.valid_until)) &&
+      (!row.valid_from || !row.valid_until || row.valid_from <= row.valid_until);
   }
 
   function isActive(row, batchDate) {
-    const d = parseDay(batchDate);
-    const f = row.valid_from ? parseDay(row.valid_from) : null;
-    const u = row.valid_until ? parseDay(row.valid_until) : null;
-    if (d == null) return true;
-    if (row.valid_from && f == null) return false;
-    if (row.valid_until && u == null) return false;
-    if (f != null && d < f) return false;
-    if (u != null && d > u) return false;
-    return true;
+    return isValidDay(batchDate) && validPeriod(row) &&
+      (!row.valid_from || row.valid_from <= batchDate) &&
+      (!row.valid_until || row.valid_until >= batchDate);
+  }
+
+  function groupRows(rows, key) {
+    const groups = new Map();
+    rows.forEach(function (row) {
+      if (!row[key]) return;
+      if (!groups.has(row[key])) groups.set(row[key], []);
+      groups.get(row[key]).push(row);
+    });
+    return groups;
   }
 
   function buildObjects(tables, mapping, sheet) {
@@ -262,12 +271,11 @@
     const ord = buildObjects(tables, mapping, 'Orders');
     const buy = buildObjects(tables, mapping, 'Buyers');
 
-    const ordersByPo = {};
-    ord.forEach(function (o) {
-      if (!o.po) return;
-      if (!ordersByPo[o.po]) ordersByPo[o.po] = [];
-      ordersByPo[o.po].push(o);
-    });
+    const invoicesById = groupRows(inv, 'invoice_id');
+    const ordersByPo = groupRows(ord, 'po');
+    const buyersById = groupRows(buy, 'entity_id');
+    const ownersByAddress = groupRows(buy.filter(b => isActive(b, batchDate)), 'peppol_id');
+    const invalidByAddress = groupRows(buy.filter(b => !validPeriod(b)), 'peppol_id');
 
     const results = [];
     inv.forEach(function (i) {
@@ -290,6 +298,7 @@
         currentOwner: '',
         origin: {
           invoiceRow: i._row + 2,
+          invoiceRef: 'Invoices!' + i._invoice_id_ref,
           poRef: 'Invoices!' + i._po_ref,
           poCell: i._po_ref,
           buyerRefRef: 'Invoices!' + i._buyer_ref_ref,
@@ -308,11 +317,27 @@
         return res;
       };
 
+      // Approvals are keyed by invoice number. No member of a duplicate set is eligible.
+      if (!i.invoice_id) {
+        return results.push(hold('INVOICE_MISSING', 'The invoice number is missing.',
+          'Provide a unique invoice number and run verification again.', res.origin.invoiceRef));
+      }
+      const duplicates = invoicesById.get(i.invoice_id);
+      if (duplicates.length > 1) {
+        return results.push(hold('DUPLICATE_INVOICE', 'Invoice number ' + i.invoice_id + ' appears in ' + duplicates.length + ' rows.',
+          'Resolve duplicate invoice numbers and run verification again.',
+          res.origin.invoiceRef + ' (duplicate set starts at Invoices!' + duplicates[0]._invoice_id_ref + ')'));
+      }
+      if (!isValidDay(batchDate)) {
+        return results.push(hold('BATCH_DATE_INVALID', 'The batch date is missing or invalid.',
+          'Enter a calendar date in YYYY-MM-DD format and run verification again.', 'Batch date'));
+      }
+
       // 1. Purchase order must exist and be unique.
       if (!i.po) {
         return results.push(hold('ORDER_MISSING', 'No purchase order is stated on the invoice.', 'Request the purchase order or written buyer confirmation.', res.origin.poRef));
       }
-      const orders = ordersByPo[i.po] || [];
+      const orders = ordersByPo.get(i.po) || [];
       if (orders.length === 0) {
         return results.push(hold('ORDER_NOT_FOUND',
           'Order ' + i.po + ' was not found in Orders, so the bill-to company cannot be established.',
@@ -352,7 +377,14 @@
       }
 
       // 3. Registry record for the bill-to entity, valid on the batch date.
-      const allRecords = buy.filter(function (b) { return b.entity_id === order.bill_to; });
+      const allRecords = buyersById.get(order.bill_to) || [];
+      function invalidDates(b) {
+        return hold('REGISTRY_DATE_INVALID', 'Invalid registry period for ' + b.entity_id + ' (' + b.valid_from + ' to ' + b.valid_until + ').',
+          'Check both calendar dates and their order. Use YYYY-MM-DD.',
+          'Buyers!' + b._valid_from_ref + ',' + b._valid_until_ref);
+      }
+      const invalid = allRecords.find(b => !validPeriod(b));
+      if (invalid) return results.push(invalidDates(invalid));
       const active = allRecords.filter(function (b) { return isActive(b, batchDate); });
       if (allRecords.length === 0) {
         return results.push(hold('ENTITY_NOT_FOUND',
@@ -361,6 +393,11 @@
           res.origin.poRef + ' → ' + orderEvidence));
       }
       if (active.length === 0) {
+        if (allRecords.some(b => b.valid_from > batchDate)) {
+          return results.push(hold('REGISTRY_INACTIVE', 'No confirmation for ' + order.bill_to + ' is active on ' + batchDate + '.',
+            'Request a confirmation covering the batch date.',
+            allRecords.map(b => 'Buyers!' + b._valid_from_ref + ',' + b._valid_until_ref).join('; ')));
+        }
         const latest = allRecords.map(function (b) { return b.valid_until || 'no end date'; }).sort().pop();
         return results.push(hold('REGISTRY_EXPIRED',
           'The registry confirmation for ' + order.bill_to + ' expired on ' + latest + ' and is not valid on ' + batchDate + '.',
@@ -388,6 +425,12 @@
       }
 
       // 5. VAT number must agree with the registry.
+      if (!/^\d{15}$/.test(i.vat_trn) || !/^\d{15}$/.test(buyer.vat_trn)) {
+        return results.push(hold('VAT_INVALID',
+          'The invoice and buyer registry must each contain a 15-digit VAT TRN.',
+          'Verify both VAT numbers before proceeding.',
+          res.origin.vatRef + ' vs Buyers!' + buyer._vat_trn_ref));
+      }
       if (i.vat_trn !== buyer.vat_trn) {
         return results.push(hold('VAT_MISMATCH',
           'VAT TRN on the invoice (' + (i.vat_trn || 'missing') + ') does not match the registry record for ' + order.bill_to + ' (' + buyer.vat_trn + ').',
@@ -395,10 +438,20 @@
           res.origin.vatRef + ' vs Buyers!' + buyer._vat_trn_ref));
       }
 
+      // Both sides of a proposed change must have unambiguous ownership.
+      for (const address of new Set([buyer.peppol_id, i.peppol_id])) {
+        if (invalidByAddress.has(address)) return results.push(invalidDates(invalidByAddress.get(address)[0]));
+        const records = ownersByAddress.get(address) || [];
+        if (new Set(records.map(b => b.entity_id)).size > 1) {
+          return results.push(hold('AMBIGUOUS_ADDRESS', 'Peppol address ' + address + ' is active for multiple entities on ' + batchDate + '.',
+            'Confirm which entity owns the address and correct the registry.',
+            records.map(b => 'Buyers!' + b._entity_id_ref + ',' + b._peppol_id_ref).join('; ')));
+        }
+      }
       res.correct = buyer.peppol_id;
       res.buyer = {
         id: buyer.entity_id, name: buyer.legal_name, vat: buyer.vat_trn,
-        addr: buyer.peppol_id, rowRef: 'Buyers!' + buyer._row + 2,
+        addr: buyer.peppol_id, rowRef: 'Buyers!' + (buyer._row + 2),
         evidence: buyerEvidence
       };
 
@@ -422,22 +475,43 @@
         return results.push(res);
       }
 
-      const owners = buy.filter(function (b) { return b.peppol_id === i.peppol_id; });
+      const owners = ownersByAddress.get(i.peppol_id) || [];
       if (owners.length === 0) {
         return results.push(hold('UNKNOWN_ADDRESS',
-          'The invoice address ' + i.peppol_id + ' does not belong to any buyer in the confirmed registry.',
+          'The invoice address ' + i.peppol_id + ' does not belong to any active buyer in the confirmed registry.',
           'Request a verified address. The agent will not replace an unknown address.',
           res.origin.addrRef + ' → ' + orderEvidence + ' → ' + buyerEvidence));
       }
-      const sameGroup = owners.filter(function (b) { return b.vat_trn === buyer.vat_trn && b.entity_id !== order.bill_to; });
-      if (sameGroup.length === 0) {
+      // Multiple distinct owners were excluded above. Check the entire entity
+      // for overlapping confirmations, including those for a different address.
+      const owner = owners[0];
+      const ownerEvidence = res.origin.addrRef + ' → Buyers!' + owner._entity_id_ref + ',' + owner._peppol_id_ref;
+      if (!owner.entity_id) {
+        return results.push(hold('OWNER_ID_MISSING', 'The current address has no confirmed owner ID.',
+          'Request the entity ID of the current address owner.', ownerEvidence));
+      }
+      const ownerRecords = buyersById.get(owner.entity_id);
+      const invalidOwner = ownerRecords.find(b => !validPeriod(b));
+      if (invalidOwner) return results.push(invalidDates(invalidOwner));
+      const activeOwner = ownerRecords.filter(b => isActive(b, batchDate));
+      if (activeOwner.length !== 1) {
+        return results.push(hold('CONFLICTING_RECORDS',
+          'Multiple active registry records exist for the current address owner ' + owner.entity_id + '.',
+          'Confirm which registry record is current.',
+          activeOwner.map(b => 'Buyers!' + b._entity_id_ref + ',' + b._peppol_id_ref).join('; ')));
+      }
+      if (owner.scheme !== SCHEME || !SCHEME_RE.test(owner.peppol_id)) {
+        return results.push(hold('SCHEME_UNCONFIRMED',
+          'The current address or its scheme is invalid for ' + owner.entity_id + '.',
+          'Verify the full address and scheme ' + SCHEME + '.', ownerEvidence + ',' + owner._scheme_ref));
+      }
+      if (owner.vat_trn !== buyer.vat_trn || owner.entity_id === order.bill_to) {
         return results.push(hold('ADDRESS_OUTSIDE_GROUP',
           'The invoice address belongs to ' + owners[0].entity_id + ', which is not another member of the same VAT group.',
           'Escalate the address conflict to the tax team.',
           res.origin.addrRef + ' → ' + orderEvidence + ' → ' + buyerEvidence));
       }
 
-      const owner = sameGroup[0];
       res.currentOwner = owner.legal_name + ' (' + owner.entity_id + ')';
       res.decision = 'REPLACE';
       res.code = 'REPLACE';
@@ -587,6 +661,7 @@
     dataHash: dataHash,
     colLetter: colLetter,
     cellRef: cellRef,
-    isActive: isActive
+    isActive: isActive,
+    isValidDay: isValidDay
   };
 })(window);

@@ -421,3 +421,11 @@ table.grid.readonly td { padding: 9px 10px; font-family: var(--mono); font-size:
   body { background: #fff; }
   .card, .bento .b-tile { box-shadow: none; break-inside: avoid; }
 }
+.challenge { display:flex; flex-wrap:wrap; align-items:center; gap:12px 24px; padding:20px 24px; margin:16px 0; border-radius:18px; border:1px solid var(--jade-line); background:var(--jade-pale); color:var(--jade-dark); }
+.challenge div { flex:1 1 420px; }
+.challenge p { margin:5px 0 0; font-size:14px; }
+.challenge label { flex-basis:100%; font-size:13px; color:var(--ink-2); }
+.challenge input { accent-color:var(--jade); }
+#checklistBtn { margin-top:16px; white-space:normal; }
+[hidden] { display:none !important; }
+#mappingCard { scroll-margin-top: 85px; }
