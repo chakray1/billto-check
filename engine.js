@@ -325,7 +325,7 @@
         return results.push(hold('DUPLICATE_ORDER',
           'Order number ' + i.po + ' appears in ' + orders.length + ' order rows (' + detail + '). The agent will not choose one.',
           'Ask the buyer which order record is authoritative.',
-          res.origin.poRef + ' → ' + refs.join(' / ')));
+          res.origin.poRef + ' → ' + refs.join(', ')));
       }
 
       const order = orders[0];

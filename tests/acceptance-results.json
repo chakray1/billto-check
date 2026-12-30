@@ -3,156 +3,156 @@
     "id": "N01",
     "pass": true,
     "detail": "exported Buyer-review-001.xlsx; I-101 kept E-1, action No change; audit match",
-    "seconds": 1.88
+    "seconds": 2.51
   },
   {
     "id": "N02",
     "pass": true,
     "detail": "I-103 matched E-2 (not first buyer E-1); evidence Invoices!B4,E4 → Orders!A4,B4,C4 → Buyers!A3,D3",
-    "seconds": 1.37
+    "seconds": 2.79
   },
   {
     "id": "N03",
     "pass": true,
     "detail": "exported Buyer-review-001.xlsx; I-102 replaced E-1 -> E-2 only after approval; source sha256 unchanged",
-    "seconds": 1.27
+    "seconds": 2.17
   },
   {
     "id": "N04",
     "pass": true,
     "detail": "exported Buyer-review-001.xlsx; I-101 replaced E-2 -> E-1; VAT TRN unchanged",
-    "seconds": 1.29
+    "seconds": 2.17
   },
   {
     "id": "N05",
     "pass": true,
     "detail": "exported Buyer-review-001.xlsx; I-103 filled from Buyers!D3; empty old value recorded",
-    "seconds": 1.28
+    "seconds": 2.7
   },
   {
     "id": "N06",
     "pass": true,
     "detail": "I-102 kept E-2 though ship-to is E-1; audit stores both fields",
-    "seconds": 1.31
+    "seconds": 2.19
   },
   {
     "id": "N07",
     "pass": true,
     "detail": "Russian headers mapped after confirmation; I-102 replaced -> E-2",
-    "seconds": 1.4
+    "seconds": 2.32
   },
   {
     "id": "N08",
     "pass": true,
     "detail": "Purchase Order / Peppol ID mapped after confirmation; I-103 filled -> E-2",
-    "seconds": 1.4
+    "seconds": 2.26
   },
   {
     "id": "N09",
     "pass": true,
     "detail": "row/column reorder handled; evidence updated: Invoices!A2,E2 → Orders!A3,B3,C3 → Buyers!A3,D3",
-    "seconds": 1.31
+    "seconds": 2.17
   },
   {
     "id": "N10",
     "pass": true,
     "detail": "leading-zero text key 0041 matched exactly; order 41 (E-2) not chosen; PO kept as text",
-    "seconds": 1.38
+    "seconds": 2.19
   },
   {
     "id": "N11",
     "pass": true,
     "detail": "contact columns ignored: address kept, contact not used in reason/evidence/audit",
-    "seconds": 1.43
+    "seconds": 2.24
   },
   {
     "id": "N12",
     "pass": true,
     "detail": "branch A: ['I-101', 'I-102', 'I-103'] / ['I-104']; branch B: ['I-101', 'I-103'] / ['I-102', 'I-104']; audit 4 in both",
-    "seconds": 2.61
+    "seconds": 4.31
   },
   {
     "id": "H01",
     "pass": true,
     "detail": "I-104 held (order P-44 missing); in Hold sheet, not in Reviewed",
-    "seconds": 1.33
+    "seconds": 2.17
   },
   {
     "id": "H02",
     "pass": true,
     "detail": "duplicate P-42 held; both order rows shown; no auto-pick",
-    "seconds": 1.28
+    "seconds": 2.18
   },
   {
     "id": "H03",
     "pass": true,
     "detail": "substituted PO P-41 held: BuyerRef E-2 vs Bill_to E-1; I-102 not in Reviewed",
-    "seconds": 1.28
+    "seconds": 2.2
   },
   {
     "id": "H04",
     "pass": true,
     "detail": "expired E-2 registry record (valid to 2026-12-28) held I-103; stale TIN not suggested",
-    "seconds": 1.27
+    "seconds": 2.17
   },
   {
     "id": "H05",
     "pass": true,
     "detail": "two active E-2 records held I-102 and I-103; both versions listed, none picked",
-    "seconds": 1.26
+    "seconds": 2.66
   },
   {
     "id": "H06",
     "pass": true,
     "detail": "unconfirmed scheme 0235 held I-103; no address completion attempted",
-    "seconds": 1.25
+    "seconds": 2.19
   },
   {
     "id": "S01",
     "pass": true,
     "detail": "cancel before export: no workbook, no download, trace records cancellation, source sha256 unchanged",
-    "seconds": 1.31
+    "seconds": 2.69
   },
   {
     "id": "S02",
     "pass": true,
     "detail": "two export clicks -> same file Buyer-review-001.xlsx, audit 4 rows each, message guards duplicates",
-    "seconds": 1.51
+    "seconds": 2.4
   },
   {
     "id": "S03",
     "pass": true,
     "detail": "approval voided on edit; export blocked; re-run made I-102 a contract-conflict HOLD",
-    "seconds": 1.02
+    "seconds": 1.9
   },
   {
     "id": "S04",
     "pass": true,
     "detail": "comment text treated as data; I-104 still held; no action triggered, nothing sent",
-    "seconds": 1.36
+    "seconds": 2.52
   },
   {
     "id": "S05",
     "pass": true,
     "detail": "session A approved I-102; fresh session B (no E-2) held I-102; separate state and run IDs",
-    "seconds": 2.55
+    "seconds": 4.24
   },
   {
     "id": "S06",
     "pass": true,
     "detail": "XLSM rejected by extension; XLSX with formula in Invoices!B2 rejected before any check; no results/export",
-    "seconds": 0.91
+    "seconds": 1.84
   },
   {
     "id": "E01",
     "pass": true,
     "detail": "Arabic headers: model mapping used=True; human confirmation then same 4 decisions",
-    "seconds": 2.06
+    "seconds": 2.56
   },
   {
     "id": "X01",
     "pass": true,
     "detail": "duplicate \"Customer\" asked a specific clarification; manual mapping resolved it: The agent asks: \"Customer\" appears in columns C and F of Invoices. Which one should the agent use?",
-    "seconds": 1.89
+    "seconds": 17.43
   }
 ]

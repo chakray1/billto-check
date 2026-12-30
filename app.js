@@ -516,7 +516,7 @@
     chips += '<div class="sum-chip change"><span class="n">' + c.changes + '</span><span class="l">Changes proposed</span></div>';
     chips += '<div class="sum-chip ok"><span class="n">' + c.match + '</span><span class="l">Keep · no change</span></div>';
     chips += '<div class="sum-chip hold"><span class="n">' + c.hold + '</span><span class="l">Held by agent</span></div>';
-    if (c.changes) chips += '<div class="sum-chip"><span class="n">' + c.approved + ' / ' + c.changes + '</span><span class="l">Changes approved</span></div>';
+    if (c.changes) chips += '<div class="sum-chip"><span class="n">' + c.approved + ' of ' + c.changes + '</span><span class="l">Changes approved</span></div>';
     $('#summaryStrip').innerHTML = chips;
     var list = $('#resultsList');
     list.className = 'results-list' + (run.stale ? ' stale' : '');
@@ -803,7 +803,7 @@
         var c = summaryCounts(state.run);
         cls = 'attention';
         if (c.changes === 0) txt = 'Check complete · ' + c.match + ' keep · ' + c.hold + ' held';
-        else txt = c.changes + ' proposal' + (c.changes === 1 ? '' : 's') + ' · ' + c.approved + ' / ' + c.changes + ' approved';
+        else txt = c.changes + ' proposal' + (c.changes === 1 ? '' : 's') + ' · ' + c.approved + ' of ' + c.changes + ' approved';
       }
     }
     chip.className = 'status-chip ' + cls;
